@@ -48,7 +48,7 @@ Das Repository enthält mehrere unabhängige Versionskennungen. Sie haben unters
 
 | Kennung | Aktueller Wert | Bedeutung |
 | --- | ---: | --- |
-| Workspace-/Paketversion | `1.0.3` | Cargo-Paketversion des eigenständigen Plugin-SDK-Workspaces. |
+| Workspace-/Paketversion | `1.0.5` | Cargo-Paketversion des eigenständigen Plugin-SDK-Workspaces. |
 | `PLUGIN_CONTRACT_VERSION` | `11` | Aktuelle Version des logischen Plugin-Manifest-/API-Vertrags. Der Host akzeptiert Versionen `8` bis `11`; `authenticated_only` erfordert Contract-Version `10`, prozess-/vorlagenbezogene Autorisierung Contract-Version `11`. |
 | `PLUGIN_ABI_VERSION_V2` | `2` | Version der binären Plugin-ABI. |
 

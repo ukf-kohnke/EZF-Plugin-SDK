@@ -48,7 +48,7 @@ The repository contains several independent version identifiers. They serve diff
 
 | Identifier | Current value | Meaning |
 | --- | ---: | --- |
-| Workspace/package version | `1.0.3` | Cargo package version declared by the standalone Plugin-SDK workspace. |
+| Workspace/package version | `1.0.5` | Cargo package version declared by the standalone Plugin-SDK workspace. |
 | `PLUGIN_CONTRACT_VERSION` | `11` | Current logical plugin manifest/API contract. The host accepts versions `8` through `11`; `authenticated_only` requires contract version `10`, while process/template-scoped authorization requires `11`. |
 | `PLUGIN_ABI_VERSION_V2` | `2` | Version of the binary plugin ABI. |
 
