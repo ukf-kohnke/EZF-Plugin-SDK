@@ -39,8 +39,9 @@ The dynamic-library boundary deliberately avoids passing Rust-specific data type
 - **Separate logical and binary contracts.** `PluginContracts` describes the Rust-side plugin API; `PluginAbi` defines the lower-level boundary used by the host and plugin library.
 - **Cooperative cancellation.** ABI V2 passes a per-call cancellation signal to potentially long-running plugin operations. Cancellation is cooperative: plugin code must check the signal at appropriate safe interruption points. The host does not forcefully terminate plugin code.
 - **Database capability, not a database implementation.** Database requests and results are defined in `DatabaseContracts`. Actual execution is provided by the host when the database capability is available.
-- **Explicit endpoint metadata.** Plugin manifests describe endpoint names, routes, HTTP methods, request/response media types, and optional query/body metadata. `PluginCatalog` validates manifests and detects conflicting routes and identifiers.
+- **Explicit endpoint metadata.** Plugin manifests describe endpoint names, routes, HTTP methods, request/response media types, and optional query/body metadata. `PluginCatalog` validates manifests and detects conflicting routes and identifiers. These are values supplied by each plugin manifest; the SDK defines only the generic descriptor schema and validation, not application-owned API paths or plugin-specific endpoint identifiers.
 - **Lifecycle contracts.** `IPlugin` describes plugin operations and lifecycle hooks, including load, unload, destroy, and session-close callbacks.
+- **Explicit logging boundary.** The `log` facade is global per loaded plugin image and binds to the callback from the first host initialization. Additional instances are accepted only when they provide that same callback. ABI V2 does not support separate logger sinks per host instance.
 
 ## Current contract versions
 
@@ -48,7 +49,7 @@ The repository contains several independent version identifiers. They serve diff
 
 | Identifier | Current value | Meaning |
 | --- | ---: | --- |
-| Workspace/package version | `1.0.5` | Cargo package version declared by the standalone Plugin-SDK workspace. |
+| Workspace/package version | `1.0.6` | Cargo package version declared by the standalone Plugin-SDK workspace. |
 | `PLUGIN_CONTRACT_VERSION` | `11` | Current logical plugin manifest/API contract. The host accepts versions `8` through `11`; `authenticated_only` requires contract version `10`, while process/template-scoped authorization requires `11`. |
 | `PLUGIN_ABI_VERSION_V2` | `2` | Version of the binary plugin ABI. |
 
@@ -108,7 +109,7 @@ Avoid adding a second, independently resolved copy of `DatabaseContracts` or `Pl
 
 ### As a submodule in EZF-Backend
 
-The backend includes this repository as the nested Git submodule `Plugin-Platform/Plugin-SDK/`. Integrated backend crates use local path dependencies. In the backend root workspace, a root-level `[patch]` redirects the immutable SDK Git dependency pinned by `VariantFilter` to this same checked-out `PluginContracts` crate; its sibling path dependencies then resolve `DatabaseContracts` and `PluginAbi` from the same SDK checkout. Update the nested submodule and the independent plugin pin together when changing shared contracts.
+The backend includes this repository as the nested Git submodule `Plugin-Platform/Plugin-SDK/`. Integrated backend crates use local path dependencies. In the backend root workspace, a root-level `[patch]` redirects an independently built plugin’s pinned SDK Git dependency to this same checked-out `PluginContracts` crate; its sibling path dependencies then resolve `DatabaseContracts` and `PluginAbi` from the same SDK checkout. Keep the nested submodule and each affected plugin pin aligned when changing shared contracts.
 
 ## Compatibility guidance
 

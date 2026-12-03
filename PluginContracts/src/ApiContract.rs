@@ -50,7 +50,7 @@ use std::{
     collections::{ BTreeMap, BTreeSet },
     fmt,
     path::PathBuf,
-    sync::{ atomic::{ AtomicBool, Ordering }, OnceLock },
+    sync::OnceLock,
 };
 use uuid::Uuid;
 
@@ -216,28 +216,75 @@ impl log::Log for HostForwardingLogger {
 }
 
 static HOST_FORWARDING_LOGGER: OnceLock<HostForwardingLogger> = OnceLock::new();
-static HOST_FORWARDING_LOGGER_INSTALLED: AtomicBool = AtomicBool::new(false);
+static HOST_FORWARDING_LOGGER_INSTALLED: OnceLock<bool> = OnceLock::new();
 
+/// Installs the SDK's forwarding logger for this loaded plugin image.
+///
+/// Rust's `log` facade permits only one logger per image/process. Consequently the first
+/// initialization binds the image to one host callback; later plugin instances are accepted only
+/// when they provide that same callback. A different callback is rejected instead of silently
+/// routing its messages to the first instance's logger. `PluginHost` currently supplies one stable
+/// callback for all host instances, so their messages intentionally share the application logger.
 pub fn initialize_plugin_logging(host: PluginHostServices) -> bool {
     if host.version != PLUGIN_ABI_VERSION_V2 {
         return false;
-    }
-
-    if HOST_FORWARDING_LOGGER_INSTALLED.load(Ordering::Acquire) {
-        return true;
     }
 
     let logger = HOST_FORWARDING_LOGGER.get_or_init(|| HostForwardingLogger {
         logger: host.logger,
     });
 
-    if log::set_logger(logger).is_ok() {
-        log::set_max_level(log::LevelFilter::Trace);
-        HOST_FORWARDING_LOGGER_INSTALLED.store(true, Ordering::Release);
-        return true;
+    // Per-host logger sinks are not supported by ABI V2: the callback has no host-instance
+    // userdata and the SDK log facade is global to the loaded plugin image.
+    if !logger_callbacks_match(logger.logger, host.logger) {
+        return false;
     }
 
-    HOST_FORWARDING_LOGGER_INSTALLED.load(Ordering::Acquire)
+    *HOST_FORWARDING_LOGGER_INSTALLED.get_or_init(|| {
+        if log::set_logger(logger).is_ok() {
+            log::set_max_level(log::LevelFilter::Trace);
+            true
+        } else {
+            false
+        }
+    })
+}
+
+
+#[cfg(test)]
+mod plugin_logger_binding_tests {
+    use super::{logger_callbacks_match, PluginLogger};
+    use PluginAbi::AbiSlice;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    static FIRST_LOGGER_CALLS: AtomicUsize = AtomicUsize::new(0);
+    static SECOND_LOGGER_CALLS: AtomicUsize = AtomicUsize::new(0);
+
+    unsafe extern "C" fn first_logger(level: u8, _message: AbiSlice) {
+        FIRST_LOGGER_CALLS.fetch_add(level as usize, Ordering::Relaxed);
+    }
+
+    unsafe extern "C" fn second_logger(level: u8, _message: AbiSlice) {
+        SECOND_LOGGER_CALLS.fetch_add(level as usize + 1, Ordering::Relaxed);
+    }
+
+    #[test]
+    fn same_host_callback_can_be_shared_by_multiple_host_instances() {
+        let callback = PluginLogger { emit: first_logger };
+        assert!(logger_callbacks_match(callback, callback));
+    }
+
+    #[test]
+    fn different_host_callbacks_are_not_silently_aliased() {
+        assert!(!logger_callbacks_match(
+            PluginLogger { emit: first_logger },
+            PluginLogger { emit: second_logger },
+        ));
+    }
+}
+
+fn logger_callbacks_match(left: PluginLogger, right: PluginLogger) -> bool {
+    std::ptr::fn_addr_eq(left.emit, right.emit)
 }
 
 tokio::task_local! {
@@ -1740,7 +1787,7 @@ mod tests {
         let response = PluginEndpointResponse::json(
             200,
             &serde_json::json!({
-            "patients": [{ "id": "patient-1", "name": "Jörg" }]
+            "records": [{ "id": "record-1", "label": "Jörg" }]
         })
         ).expect("response body serializes");
         let expected_body = response.body.clone();
@@ -1808,12 +1855,12 @@ mod tests {
         assert!(encoded.get("description").is_none());
 
         let described = PluginManifest::new("Example", "1.0.0", PluginKind::Domain)
-            .with_description("Provides access to patient master data.");
+            .with_description("Provides access to example domain data.");
         let encoded = serde_json::to_value(&described).expect("described manifest serializes");
-        assert_eq!(encoded["description"], "Provides access to patient master data.");
+        assert_eq!(encoded["description"], "Provides access to example domain data.");
         let decoded: PluginManifest = serde_json::from_value(encoded)
             .expect("described manifest deserializes");
-        assert_eq!(decoded.description.as_deref(), Some("Provides access to patient master data."));
+        assert_eq!(decoded.description.as_deref(), Some("Provides access to example domain data."));
     }
 
     #[test]
@@ -2089,7 +2136,7 @@ mod tests {
             PluginEndpointDescriptor::get("search", "/search").query_parameter(
                 PluginQueryParameterDescriptor::required("query")
                     .documented("Serialized search expression")
-                    .example("table=patients")
+                    .example("table=records")
                     .multiline()
             )
         );
@@ -2100,7 +2147,7 @@ mod tests {
         assert_eq!(parameter.name, "query");
         assert!(parameter.required);
         assert!(parameter.multiline);
-        assert_eq!(parameter.example.as_deref(), Some("table=patients"));
+        assert_eq!(parameter.example.as_deref(), Some("table=records"));
     }
 
     #[test]
@@ -2144,49 +2191,49 @@ mod tests {
 
     #[test]
     fn resolves_endpoint_owner_from_http_contract_without_name_derivation() {
-        let mut first = manifest("BusinessAlpha");
+        let mut first = manifest("ExampleDomainPlugin");
         first.endpoints.push(
-            PluginEndpointDescriptor::get("alpha-operation", "/getBusinessRecord")
+            PluginEndpointDescriptor::get("alpha-operation", "/alpha-resource")
         );
 
-        let mut second = manifest("CompletelyDifferentName");
-        second.endpoints.push(PluginEndpointDescriptor::get("beta-operation", "/getOtherRecord"));
+        let mut second = manifest("AnotherExamplePlugin");
+        second.endpoints.push(PluginEndpointDescriptor::get("beta-operation", "/beta-resource"));
 
         let catalog = PluginCatalog::from_manifests([first, second]).unwrap();
 
         assert_eq!(
-            catalog.plugin_for_endpoint(PluginHttpMethod::Get, "/getBusinessRecord"),
-            Some("BusinessAlpha")
+            catalog.plugin_for_endpoint(PluginHttpMethod::Get, "/alpha-resource"),
+            Some("ExampleDomainPlugin")
         );
         assert_eq!(
-            catalog.plugin_for_endpoint(PluginHttpMethod::Get, "/getOtherRecord"),
-            Some("CompletelyDifferentName")
+            catalog.plugin_for_endpoint(PluginHttpMethod::Get, "/beta-resource"),
+            Some("AnotherExamplePlugin")
         );
-        assert_eq!(catalog.plugin_for_endpoint(PluginHttpMethod::Post, "/getBusinessRecord"), None);
+        assert_eq!(catalog.plugin_for_endpoint(PluginHttpMethod::Post, "/alpha-resource"), None);
     }
 
     #[test]
-    fn allows_patient_master_routes_after_domain_plugin_migration() {
-        let mut plugin = manifest("PatientMaster");
+    fn accepts_declared_routes_for_an_example_domain_plugin() {
+        let mut plugin = manifest("ExampleDomainPlugin");
         plugin.endpoints.extend([
-            PluginEndpointDescriptor::get("get-table-row-count", "/getTableRowCount"),
-            PluginEndpointDescriptor::get("get-patient-list", "/getPatientList"),
-            PluginEndpointDescriptor::post("persist-patient", "/persistPatient"),
+            PluginEndpointDescriptor::get("list-items", "/items"),
+            PluginEndpointDescriptor::get("count-items", "/item-count"),
+            PluginEndpointDescriptor::post("create-item", "/items"),
         ]);
 
         let catalog = PluginCatalog::from_manifests([plugin]).unwrap();
 
         assert_eq!(
-            catalog.plugin_for_endpoint(PluginHttpMethod::Get, "/getTableRowCount"),
-            Some("PatientMaster")
+            catalog.plugin_for_endpoint(PluginHttpMethod::Get, "/item-count"),
+            Some("ExampleDomainPlugin")
         );
         assert_eq!(
-            catalog.plugin_for_endpoint(PluginHttpMethod::Get, "/getPatientList"),
-            Some("PatientMaster")
+            catalog.plugin_for_endpoint(PluginHttpMethod::Get, "/items"),
+            Some("ExampleDomainPlugin")
         );
         assert_eq!(
-            catalog.plugin_for_endpoint(PluginHttpMethod::Post, "/persistPatient"),
-            Some("PatientMaster")
+            catalog.plugin_for_endpoint(PluginHttpMethod::Post, "/items"),
+            Some("ExampleDomainPlugin")
         );
     }
 }
@@ -2291,7 +2338,7 @@ mod plugin_host_abi_tests {
 
     #[test]
     fn abi_host_services_are_reconstructed_without_rust_owned_ffi_types() {
-        let directory = b"/plugins/MolgenDB".to_vec();
+        let directory = b"/plugins/example-datasource".to_vec();
         let host = PluginHostServicesV2::new(
             dummy_log,
             None,
@@ -2301,7 +2348,7 @@ mod plugin_host_abi_tests {
 
         let services = PluginHostServices::from_abi(host).expect("host services must decode");
         assert_eq!(services.version, PLUGIN_ABI_VERSION_V2);
-        assert_eq!(services.plugin_directory(), Some(PathBuf::from("/plugins/MolgenDB")));
+        assert_eq!(services.plugin_directory(), Some(PathBuf::from("/plugins/example-datasource")));
         assert!(services.database.is_none());
     }
 }

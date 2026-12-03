@@ -39,8 +39,9 @@ An der Grenze zwischen dynamischen Bibliotheken werden bewusst keine Rust-spezif
 - **Trennung von logischem und binärem Vertrag.** `PluginContracts` beschreibt die Rust-seitige Plugin-API; `PluginAbi` definiert die darunterliegende Schnittstelle zwischen Host und Plugin-Bibliothek.
 - **Kooperative Cancellation.** ABI V2 übergibt bei potenziell lang laufenden Plugin-Operationen ein Cancellation-Signal pro Aufruf. Die Abbruchbehandlung ist kooperativ: Plugin-Code muss das Signal an geeigneten, sicheren Unterbrechungspunkten prüfen. Der Host beendet Plugin-Code nicht zwangsweise.
 - **Datenbank-Capability statt Datenbankimplementierung.** `DatabaseContracts` definiert Anfragen und Ergebnisse. Die tatsächliche Ausführung stellt der Host bereit, sofern die Datenbank-Capability verfügbar ist.
-- **Explizite Endpoint-Metadaten.** Plugin-Manifeste beschreiben Endpoint-Namen, Routen, HTTP-Methoden, Request-/Response-Medientypen und optionale Query- und Body-Metadaten. `PluginCatalog` validiert Manifeste und erkennt widersprüchliche Routen und Bezeichner.
+- **Explizite Endpoint-Metadaten.** Plugin-Manifeste beschreiben Endpoint-Namen, Routen, HTTP-Methoden, Request-/Response-Medientypen und optionale Query- und Body-Metadaten. `PluginCatalog` validiert Manifeste und erkennt widersprüchliche Routen und Bezeichner. Diese Werte stammen aus dem jeweiligen Plugin-Manifest; das SDK definiert nur das generische Descriptor-Schema und dessen Validierung, nicht anwendungsspezifische API-Pfade oder plugin-spezifische Endpoint-Kennungen.
 - **Lifecycle-Verträge.** `IPlugin` beschreibt Plugin-Operationen und Lifecycle-Hooks einschließlich Laden, Entladen, Zerstören und Session-Close-Callbacks.
+- **Explizite Logging-Grenze.** Der `log`-Facade-Logger ist pro geladenem Plugin-Image global und wird beim ersten Host-Aufruf an einen Callback gebunden. Weitere Instanzen werden nur akzeptiert, wenn sie denselben Callback bereitstellen. ABI V2 unterstützt keine getrennten Logger-Sinks je Host-Instanz.
 
 ## Aktuelle Contract-Versionen
 
@@ -48,7 +49,7 @@ Das Repository enthält mehrere unabhängige Versionskennungen. Sie haben unters
 
 | Kennung | Aktueller Wert | Bedeutung |
 | --- | ---: | --- |
-| Workspace-/Paketversion | `1.0.5` | Cargo-Paketversion des eigenständigen Plugin-SDK-Workspaces. |
+| Workspace-/Paketversion | `1.0.6` | Cargo-Paketversion des eigenständigen Plugin-SDK-Workspaces. |
 | `PLUGIN_CONTRACT_VERSION` | `11` | Aktuelle Version des logischen Plugin-Manifest-/API-Vertrags. Der Host akzeptiert Versionen `8` bis `11`; `authenticated_only` erfordert Contract-Version `10`, prozess-/vorlagenbezogene Autorisierung Contract-Version `11`. |
 | `PLUGIN_ABI_VERSION_V2` | `2` | Version der binären Plugin-ABI. |
 
@@ -108,7 +109,7 @@ Vermeide eine zweite, unabhängig aufgelöste Kopie von `DatabaseContracts` oder
 
 ### Als Submodule in EZF-Backend
 
-Das Backend bindet dieses Repository als verschachteltes Git-Submodul unter `Plugin-Platform/Plugin-SDK/` ein. Integrierte Backend-Crates verwenden lokale Pfadabhängigkeiten. Im Root-Workspace des Backends leitet ein Root-`[patch]` die unveränderliche SDK-Git-Abhängigkeit von `VariantFilter` auf genau dieses ausgecheckte `PluginContracts`-Crate um; dessen Geschwister-Pfadabhängigkeiten lösen anschließend `DatabaseContracts` und `PluginAbi` aus demselben SDK-Checkout auf. Bei Änderungen an gemeinsamen Verträgen müssen das verschachtelte Submodul und der unabhängige Plugin-Pin gemeinsam fortgeschrieben werden.
+Das Backend bindet dieses Repository als verschachteltes Git-Submodul unter `Plugin-Platform/Plugin-SDK/` ein. Integrierte Backend-Crates verwenden lokale Pfadabhängigkeiten. Im Root-Workspace des Backends leitet ein Root-`[patch]` die gepinnte SDK-Git-Abhängigkeit eines unabhängig gebauten Plugins auf genau dieses ausgecheckte `PluginContracts`-Crate um; dessen Geschwister-Pfadabhängigkeiten lösen anschließend `DatabaseContracts` und `PluginAbi` aus demselben SDK-Checkout auf. Bei Änderungen an gemeinsamen Verträgen müssen das verschachtelte Submodul und die Pins betroffener Plugins synchronisiert werden.
 
 ## Hinweise zur Kompatibilität
 
