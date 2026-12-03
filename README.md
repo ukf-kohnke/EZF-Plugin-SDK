@@ -49,8 +49,8 @@ The repository contains several independent version identifiers. They serve diff
 
 | Identifier | Current value | Meaning |
 | --- | ---: | --- |
-| Workspace/package version | `1.0.6` | Cargo package version declared by the standalone Plugin-SDK workspace. |
-| `PLUGIN_CONTRACT_VERSION` | `11` | Current logical plugin manifest/API contract. The host accepts versions `8` through `11`; `authenticated_only` requires contract version `10`, while process/template-scoped authorization requires `11`. |
+| Workspace/package version | `1.0.7` | Cargo package version declared by the standalone Plugin-SDK workspace. |
+| `PLUGIN_CONTRACT_VERSION` | `12` | Current logical plugin manifest/API contract. The host accepts versions `8` through `12`; `authenticated_only` requires contract version `10`, process/template-scoped authorization requires `11`, and endpoint error display handling requires `12`. |
 | `PLUGIN_ABI_VERSION_V2` | `2` | Version of the binary plugin ABI. |
 
 The source code is the authority for these values. When changing the ABI layout, function signatures, buffer ownership rules, or cancellation semantics, assess compatibility with both the host and all affected plugins. Changes to serialized plugin contracts should likewise be validated against the host and plugin versions that will exchange them.
@@ -58,6 +58,20 @@ The source code is the authority for these values. When changing the ABI layout,
 Plugin manifests may include an optional `description` (up to 500 characters) for a concise, plain-text explanation of the plugin's functional responsibility. The field is omitted from serialized JSON when unset. Contract-v8 manifests must not contain this field; plugins that provide it must use contract version 9 or later.
 
 Each `PluginEndpointDescriptor` also declares an authorization policy. `permission_checked` (the default) checks the resource and HTTP scope through UMA without an additional process claim. `authenticated_only` still requires a valid backend session, but skips the additional UMA check (contract v10). `process_scoped` adds a claim derived from the `pid` query parameter, while `template_scoped` distinguishes template IDs from process-value IDs and resolves the owning process when needed (contract v11). Legacy endpoints without the field default to `permission_checked`.
+
+Plugin endpoint failures use `PluginEndpointError`. Contract v12 adds the optional `display_handling` object with `severity` (`info`, `warning`, or `error`) and `dismissal` (`auto` or `manual`). These values are presentation hints: the frontend chooses the visual treatment and, for automatic dismissal, the timeout duration. If the field is absent, the frontend applies its existing default policy. This is a serialized contract extension; the binary ABI V2 layout is unchanged. A handler can attach the hint without changing its existing error constructor:
+
+```rust
+PluginEndpointError::bad_request(
+    "process_already_completed",
+    "The process is already completed.",
+    "The process has already reached its final state."
+)
+.with_display_handling(PluginEndpointDisplayHandling {
+    severity: PluginEndpointDisplaySeverity::Warning,
+    dismissal: PluginEndpointDismissal::Auto,
+})
+```
 
 ## Build and test
 

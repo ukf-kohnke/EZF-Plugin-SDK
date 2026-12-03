@@ -4,7 +4,7 @@
 /// It enforces versioning, naming conventions, and security constraints for plugin endpoints.
 ///
 /// # Plugin Contract Version
-/// - Current version: [`PLUGIN_CONTRACT_VERSION`] (11)
+/// - Current version: [`PLUGIN_CONTRACT_VERSION`] (12)
 /// - Maximum request body size: [`MAX_PLUGIN_REQUEST_BODY_BYTES`] (64 MiB)
 ///
 /// # Key Types
@@ -54,11 +54,13 @@ use std::{
 };
 use uuid::Uuid;
 
-pub const PLUGIN_CONTRACT_VERSION: u32 = 11;
+pub const PLUGIN_CONTRACT_VERSION: u32 = 12;
 /// First manifest contract version that supports endpoint authorization metadata.
 pub const PLUGIN_ENDPOINT_AUTHORIZATION_CONTRACT_VERSION: u32 = 10;
 /// First manifest contract version that supports process- and template-scoped UMA claims.
 pub const PLUGIN_ENDPOINT_SCOPED_AUTHORIZATION_CONTRACT_VERSION: u32 = 11;
+/// First contract version that supports optional endpoint error display handling.
+pub const PLUGIN_ENDPOINT_ERROR_DISPLAY_HANDLING_CONTRACT_VERSION: u32 = 12;
 /// Oldest logical manifest contract version still accepted by this host.
 pub const MIN_SUPPORTED_PLUGIN_CONTRACT_VERSION: u32 = 8;
 /// Maximum length of the optional, plain-text plugin summary shown in API documentation.
@@ -1064,18 +1066,52 @@ impl PluginEndpointResponse {
 pub const PLUGIN_OVERLOADED_CODE: &str = "plugin_overloaded";
 pub const PLUGIN_OVERLOADED_USER_MESSAGE: &str = "The plugin dispatcher is at capacity";
 
+/// Visual severity used by a frontend when presenting a plugin endpoint error.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PluginEndpointDisplaySeverity {
+    Info,
+    Warning,
+    Error,
+}
+
+/// Describes whether a frontend may dismiss a plugin endpoint error automatically.
+///
+/// The frontend owns the actual timeout duration and presentation behavior.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PluginEndpointDismissal {
+    Auto,
+    Manual,
+}
+
+/// Optional presentation guidance attached to a plugin endpoint error.
+///
+/// This is a semantic hint only. The frontend remains responsible for colors,
+/// icons, popup implementation, and the timeout used for automatic dismissal.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PluginEndpointDisplayHandling {
+    pub severity: PluginEndpointDisplaySeverity,
+    pub dismissal: PluginEndpointDismissal,
+}
+
 /// Standard error envelope for every dynamic plugin endpoint.
 ///
 /// Plugin handlers must return this error through `Result::Err` so the dynamic
 /// API layer can preserve its HTTP status and serialize one consistent error
 /// shape. Do not represent operation failures as successful JSON bodies (for
 /// example `200` plus `null` or an error object).
+///
+/// `display_handling` is optional frontend guidance. When omitted, the frontend
+/// applies its default error presentation policy.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PluginEndpointError {
     pub status: u16,
     pub code: String,
     pub user_message: String,
     pub detailed_message: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub display_handling: Option<PluginEndpointDisplayHandling>,
 }
 
 impl PluginEndpointError {
@@ -1123,7 +1159,17 @@ impl PluginEndpointError {
             code: code.into(),
             user_message: user_message.into(),
             detailed_message,
+            display_handling: None,
         }
+    }
+
+    /// Adds optional frontend presentation guidance to this endpoint error.
+    pub fn with_display_handling(
+        mut self,
+        display_handling: PluginEndpointDisplayHandling
+    ) -> Self {
+        self.display_handling = Some(display_handling);
+        self
     }
 }
 
@@ -1864,8 +1910,8 @@ mod tests {
     }
 
     #[test]
-    fn accepts_contract_v8_through_v11_but_rejects_versions_outside_supported_range() {
-        for version in [8, 9, 10, 11] {
+    fn accepts_contract_v8_through_v12_but_rejects_versions_outside_supported_range() {
+        for version in [8, 9, 10, 11, 12] {
             let mut manifest = manifest("SupportedPlugin");
             manifest.contract_version = version;
             assert!(
@@ -1874,7 +1920,7 @@ mod tests {
             );
         }
 
-        for version in [7, 12] {
+        for version in [7, 13] {
             let mut manifest = manifest("UnsupportedPlugin");
             manifest.contract_version = version;
             assert!(matches!(
@@ -2364,5 +2410,81 @@ mod endpoint_response_tests {
         assert!(response.content_type.is_empty());
         assert!(response.body.is_empty());
         assert!(response.headers.is_empty());
+    }
+}
+
+#[cfg(test)]
+mod endpoint_error_display_handling_tests {
+    use super::{
+        PluginEndpointDisplayHandling,
+        PluginEndpointDisplaySeverity,
+        PluginEndpointDismissal,
+        PluginEndpointError,
+    };
+
+    #[test]
+    fn legacy_error_payload_without_display_handling_remains_readable() {
+        let encoded = r#"{
+            "status": 409,
+            "code": "process_already_completed",
+            "user_message": "The process is already completed.",
+            "detailed_message": null
+        }"#;
+
+        let error: PluginEndpointError = serde_json::from_str(encoded)
+            .expect("legacy endpoint error without display handling deserializes");
+
+        assert_eq!(error.display_handling, None);
+        let reencoded = serde_json::to_value(error).expect("legacy endpoint error serializes");
+        assert!(reencoded.get("display_handling").is_none());
+    }
+
+    #[test]
+    fn display_handling_uses_stable_snake_case_wire_values() {
+        let error = PluginEndpointError::bad_request(
+            "process_already_completed",
+            "The process is already completed.",
+            "The process has already reached its final state."
+        ).with_display_handling(PluginEndpointDisplayHandling {
+            severity: PluginEndpointDisplaySeverity::Warning,
+            dismissal: PluginEndpointDismissal::Auto,
+        });
+
+        let encoded = serde_json::to_value(&error).expect("endpoint error serializes");
+        assert_eq!(
+            encoded["display_handling"],
+            serde_json::json!({
+                "severity": "warning",
+                "dismissal": "auto"
+            })
+        );
+
+        let decoded: PluginEndpointError = serde_json::from_value(encoded)
+            .expect("endpoint error with display handling deserializes");
+        assert_eq!(decoded, error);
+
+        let persistent_error = PluginEndpointError::internal(
+            "database_operation_failed",
+            "The operation failed.",
+            "Database connection failed."
+        ).with_display_handling(PluginEndpointDisplayHandling {
+            severity: PluginEndpointDisplaySeverity::Error,
+            dismissal: PluginEndpointDismissal::Manual,
+        });
+        let persistent_wire = serde_json::to_value(&persistent_error)
+            .expect("manual error presentation serializes");
+        assert_eq!(persistent_wire["display_handling"]["severity"], "error");
+        assert_eq!(persistent_wire["display_handling"]["dismissal"], "manual");
+    }
+
+    #[test]
+    fn constructors_leave_display_handling_unset_until_requested() {
+        let error = PluginEndpointError::internal(
+            "database_operation_failed",
+            "The operation failed.",
+            "Database connection failed."
+        );
+
+        assert_eq!(error.display_handling, None);
     }
 }
