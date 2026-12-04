@@ -18,7 +18,7 @@
 /// The catalog validates:
 /// - No duplicate plugin names (case-insensitive)
 /// - No conflicting routes across plugins
-/// /// - Valid identifiers, paths, and media types
+/// - Valid identifiers, paths, and media types
 /// - No reserved route collisions
 /// - Proper request body configuration
 ///
@@ -1075,24 +1075,26 @@ pub enum PluginEndpointDisplaySeverity {
     Error,
 }
 
-/// Describes whether a frontend may dismiss a plugin endpoint error automatically.
+/// Describes the frontend display behavior for a plugin endpoint error.
 ///
-/// The frontend owns the actual timeout duration and presentation behavior.
+/// The values distinguish transient, dismissable, and permanent presentation modes. The frontend
+/// owns the concrete popup behavior and any timeout duration.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
-pub enum PluginEndpointDismissal {
-    Auto,
-    Manual,
+pub enum PluginEndpointDisplayBehavior {
+    Transient = 0x2,
+    Dismissable = 0x4,
+    Permanent = 0x8,
 }
 
 /// Optional presentation guidance attached to a plugin endpoint error.
 ///
 /// This is a semantic hint only. The frontend remains responsible for colors,
-/// icons, popup implementation, and the timeout used for automatic dismissal.
+/// icons, popup implementation, interaction behavior, and any timeout duration.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PluginEndpointDisplayHandling {
     pub severity: PluginEndpointDisplaySeverity,
-    pub dismissal: PluginEndpointDismissal,
+    pub behavior: PluginEndpointDisplayBehavior,
 }
 
 /// Standard error envelope for every dynamic plugin endpoint.
@@ -2418,7 +2420,7 @@ mod endpoint_error_display_handling_tests {
     use super::{
         PluginEndpointDisplayHandling,
         PluginEndpointDisplaySeverity,
-        PluginEndpointDismissal,
+        PluginEndpointDisplayBehavior,
         PluginEndpointError,
     };
 
@@ -2447,7 +2449,7 @@ mod endpoint_error_display_handling_tests {
             "The process has already reached its final state."
         ).with_display_handling(PluginEndpointDisplayHandling {
             severity: PluginEndpointDisplaySeverity::Warning,
-            dismissal: PluginEndpointDismissal::Auto,
+            behavior: PluginEndpointDisplayBehavior::Transient,
         });
 
         let encoded = serde_json::to_value(&error).expect("endpoint error serializes");
@@ -2455,7 +2457,7 @@ mod endpoint_error_display_handling_tests {
             encoded["display_handling"],
             serde_json::json!({
                 "severity": "warning",
-                "dismissal": "auto"
+                "behavior": "transient"
             })
         );
 
@@ -2469,12 +2471,12 @@ mod endpoint_error_display_handling_tests {
             "Database connection failed."
         ).with_display_handling(PluginEndpointDisplayHandling {
             severity: PluginEndpointDisplaySeverity::Error,
-            dismissal: PluginEndpointDismissal::Manual,
+            behavior: PluginEndpointDisplayBehavior::Dismissable,
         });
         let persistent_wire = serde_json::to_value(&persistent_error)
             .expect("manual error presentation serializes");
         assert_eq!(persistent_wire["display_handling"]["severity"], "error");
-        assert_eq!(persistent_wire["display_handling"]["dismissal"], "manual");
+        assert_eq!(persistent_wire["display_handling"]["behavior"], "dismissable");
     }
 
     #[test]

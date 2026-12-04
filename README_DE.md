@@ -37,10 +37,11 @@ An der Grenze zwischen dynamischen Bibliotheken werden bewusst keine Rust-spezif
 ### Zentrale Architekturmerkmale
 
 - **Trennung von logischem und binärem Vertrag.** `PluginContracts` beschreibt die Rust-seitige Plugin-API; `PluginAbi` definiert die darunterliegende Schnittstelle zwischen Host und Plugin-Bibliothek.
-- **Kooperative Cancellation.** ABI V2 übergibt bei potenziell lang laufenden Plugin-Operationen ein Cancellation-Signal pro Aufruf. Die Abbruchbehandlung ist kooperativ: Plugin-Code muss das Signal an geeigneten, sicheren Unterbrechungspunkten prüfen. Der Host beendet Plugin-Code nicht zwangsweise.
+- **Kooperative Cancellation.** ABI V2 übergibt bei potenziell lang laufenden Plugin-Operationen ein Cancellation-Signal pro Aufruf. Plugin-Code muss das Signal an geeigneten, sicheren Unterbrechungspunkten prüfen; das Signal selbst unterbricht die Ausführung nicht. Prozessbezogene Timeouts oder das Beenden von Worker-Prozessen gehören zur Host-Laufzeit und sind nicht Teil dieses SDK-Vertrags.
 - **Datenbank-Capability statt Datenbankimplementierung.** `DatabaseContracts` definiert Anfragen und Ergebnisse. Die tatsächliche Ausführung stellt der Host bereit, sofern die Datenbank-Capability verfügbar ist.
 - **Explizite Endpoint-Metadaten.** Plugin-Manifeste beschreiben Endpoint-Namen, Routen, HTTP-Methoden, Request-/Response-Medientypen und optionale Query- und Body-Metadaten. `PluginCatalog` validiert Manifeste und erkennt widersprüchliche Routen und Bezeichner. Diese Werte stammen aus dem jeweiligen Plugin-Manifest; das SDK definiert nur das generische Descriptor-Schema und dessen Validierung, nicht anwendungsspezifische API-Pfade oder plugin-spezifische Endpoint-Kennungen.
 - **Lifecycle-Verträge.** `IPlugin` beschreibt Plugin-Operationen und Lifecycle-Hooks einschließlich Laden, Entladen, Zerstören und Session-Close-Callbacks.
+- **Optionaler Raw-Endpoint-Pfad.** ABI V2 behält den ursprünglichen JSON-Endpoint-Callback bei und ergänzt einen optionalen, append-only erweiterten Callback, der die Response-Body-Bytes getrennt vom JSON-Metadaten-Envelope zurückgeben kann. Ältere V2-Funktionstabellen bleiben kompatibel, da die Erweiterung nur bei entsprechend ausgewiesener Tabellengröße verwendet wird.
 - **Explizite Logging-Grenze.** Der `log`-Facade-Logger ist pro geladenem Plugin-Image global und wird beim ersten Host-Aufruf an einen Callback gebunden. Weitere Instanzen werden nur akzeptiert, wenn sie denselben Callback bereitstellen. ABI V2 unterstützt keine getrennten Logger-Sinks je Host-Instanz.
 
 ## Aktuelle Contract-Versionen
@@ -49,17 +50,19 @@ Das Repository enthält mehrere unabhängige Versionskennungen. Sie haben unters
 
 | Kennung | Aktueller Wert | Bedeutung |
 | --- | ---: | --- |
-| Workspace-/Paketversion | `1.0.7` | Cargo-Paketversion des eigenständigen Plugin-SDK-Workspaces. |
-| `PLUGIN_CONTRACT_VERSION` | `12` | Aktuelle Version des logischen Plugin-Manifest-/API-Vertrags. Der Host akzeptiert Versionen `8` bis `12`; `authenticated_only` erfordert Contract-Version `10`, prozess-/vorlagenbezogene Autorisierung Contract-Version `11` und die Display-Information für Endpoint-Fehler Contract-Version `12`. |
+| Workspace-/Paketversion | `1.0.8` | Cargo-Paketversion des eigenständigen Plugin-SDK-Workspaces. |
+| `PLUGIN_CONTRACT_VERSION` | `12` | Aktuelle Version des logischen Plugin-Manifest-/API-Vertrags. `PluginCatalog` validiert Manifest-Versionen von `8` bis `12`; `authenticated_only` erfordert Contract-Version `10`, prozess-/vorlagenbezogene Autorisierungsmetadaten Contract-Version `11` und die Display-Information für Endpoint-Fehler wird mit Contract-Version `12` eingeführt. |
 | `PLUGIN_ABI_VERSION_V2` | `2` | Version der binären Plugin-ABI. |
 
 Maßgeblich sind die Werte im Quellcode. Bei Änderungen am ABI-Layout, an Funktionssignaturen, an der Pufferverwaltung oder am Cancellation-Verhalten muss die Kompatibilität mit dem Host und allen betroffenen Plugins geprüft werden. Änderungen an serialisierten Plugin-Verträgen müssen ebenfalls gegen die Versionen von Host und Plugins getestet werden, die Daten miteinander austauschen.
 
 Plugin-Manifeste können optional `description` enthalten (maximal 500 Zeichen). Das Feld dient einer knappen fachlichen Klartextbeschreibung der Plugin-Verantwortung und wird bei fehlendem Wert nicht serialisiert. Manifeste mit Contract-Version 8 dürfen dieses Feld nicht enthalten; Plugins mit `description` müssen Contract-Version 9 oder höher verwenden.
 
-Jeder `PluginEndpointDescriptor` deklariert zusätzlich eine Autorisierungspolitik. `permission_checked` (Standardwert) prüft Ressource und HTTP-Scope über UMA ohne zusätzlichen Prozess-Claim. `authenticated_only` erfordert weiterhin eine gültige Backend-Session, überspringt aber die zusätzliche UMA-Prüfung (Contract-Version 10). `process_scoped` ergänzt einen Claim aus dem Query-Parameter `pid`; `template_scoped` unterscheidet Vorlagen-IDs von Prozesswert-IDs und löst bei Bedarf den zugehörigen Prozess auf (Contract-Version 11). Ältere Endpunkte ohne dieses Feld verwenden weiterhin `permission_checked`.
+Jeder `PluginEndpointDescriptor` deklariert zusätzlich eine Autorisierungspolitik. `permission_checked` (Standardwert) beschreibt die reguläre ressourcen-/scopebezogene UMA-Prüfung ohne zusätzlichen Prozess-Claim. `authenticated_only` bedeutet, dass eine gültige Backend-Session genügt und die zusätzliche UMA-Prüfung entfällt (Contract-Version 10). `process_scoped` kennzeichnet den Endpunkt für einen Prozess-Claim aus dem Query-Parameter `pid`; `template_scoped` kennzeichnet ihn für eine vorlagen-/prozessbezogene Claim-Behandlung (Contract-Version 11). Das SDK serialisiert und validiert diese Metadaten; ihre Durchsetzung und eine gegebenenfalls nötige Prozess-/Vorlagenauflösung liegen in der Host-Laufzeit. Ältere Endpunkte ohne dieses Feld verwenden weiterhin `permission_checked`.
 
-Fehler dynamischer Plugin-Endpunkte werden über `PluginEndpointError` zurückgegeben. Contract-Version 12 ergänzt das optionale Objekt `display_handling` mit `severity` (`info`, `warning` oder `error`) und `dismissal` (`auto` oder `manual`). Diese Werte sind Hinweise für die Darstellung: Das Frontend entscheidet über Farben, Icons und bei automatischem Schließen über die konkrete Zeitdauer. Fehlt das Feld, verwendet das Frontend seine bisherige Standardbehandlung. Es handelt sich um eine Erweiterung des serialisierten Vertrags; das binäre ABI-V2-Layout bleibt unverändert. Ein Handler kann den Hinweis ergänzen, ohne den vorhandenen Fehlerkonstruktor zu ändern:
+Mutations-Endpunkte, die erfolgreich sind und keine Response-Repräsentation zurückgeben, sollten `PluginEndpointResponse::no_content()` verwenden. Die Methode erzeugt eine HTTP-`204`-Antwort ohne Body und ohne `Content-Type`-Header. Sie ist als Ersatz für erfolgreiche `200`-Antworten mit einem JSON-`null`-Platzhalter vorgesehen.
+
+Fehler dynamischer Plugin-Endpunkte werden als `Result::Err(PluginEndpointError)` zurückgegeben, damit die dynamische API-Schicht den HTTP-Status des Fehlers erhalten und ein einheitliches Fehler-Envelope serialisieren kann. Contract-Version 12 ergänzt das optionale Objekt `display_handling` mit `severity` (`info`, `warning` oder `error`) und `behavior` (`transient`, `dismissable` oder `permanent`). Diese Werte sind Hinweise für die Darstellung. Das Frontend verantwortet die Popup-Implementierung, die visuelle Darstellung, das Interaktionsverhalten und gegebenenfalls die konkrete Zeitdauer. Fehlt das Feld, verwendet das Frontend seine Standardbehandlung für Fehler. Bestehende Fehler-Payloads ohne dieses Feld bleiben deserialisierbar; ist es nicht gesetzt, lässt das SDK das Feld bei der Serialisierung weg. Es handelt sich um eine Erweiterung des serialisierten Vertrags; das binäre ABI-V2-Layout bleibt unverändert. Ein Handler kann den Hinweis ergänzen, ohne den vorhandenen Fehlerkonstruktor zu ändern:
 
 ```rust
 PluginEndpointError::bad_request(
@@ -69,7 +72,7 @@ PluginEndpointError::bad_request(
 )
 .with_display_handling(PluginEndpointDisplayHandling {
     severity: PluginEndpointDisplaySeverity::Warning,
-    dismissal: PluginEndpointDismissal::Auto,
+    behavior: PluginEndpointDisplayBehavior::Transient,
 })
 ```
 

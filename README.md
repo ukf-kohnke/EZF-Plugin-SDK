@@ -37,10 +37,11 @@ The dynamic-library boundary deliberately avoids passing Rust-specific data type
 ### Key design points
 
 - **Separate logical and binary contracts.** `PluginContracts` describes the Rust-side plugin API; `PluginAbi` defines the lower-level boundary used by the host and plugin library.
-- **Cooperative cancellation.** ABI V2 passes a per-call cancellation signal to potentially long-running plugin operations. Cancellation is cooperative: plugin code must check the signal at appropriate safe interruption points. The host does not forcefully terminate plugin code.
+- **Cooperative cancellation.** ABI V2 passes a per-call cancellation signal to potentially long-running plugin operations. Plugin code must check the signal at appropriate safe interruption points; the signal itself does not interrupt execution. Any process-level timeout or worker-termination policy belongs to the host runtime and is outside this SDK contract.
 - **Database capability, not a database implementation.** Database requests and results are defined in `DatabaseContracts`. Actual execution is provided by the host when the database capability is available.
 - **Explicit endpoint metadata.** Plugin manifests describe endpoint names, routes, HTTP methods, request/response media types, and optional query/body metadata. `PluginCatalog` validates manifests and detects conflicting routes and identifiers. These are values supplied by each plugin manifest; the SDK defines only the generic descriptor schema and validation, not application-owned API paths or plugin-specific endpoint identifiers.
 - **Lifecycle contracts.** `IPlugin` describes plugin operations and lifecycle hooks, including load, unload, destroy, and session-close callbacks.
+- **Optional raw endpoint fast path.** ABI V2 retains the original JSON endpoint callback and adds an append-only optional callback that can return response-body bytes separately from the JSON metadata envelope. Older V2 function tables remain compatible because the extension is exposed only when the advertised table size includes it.
 - **Explicit logging boundary.** The `log` facade is global per loaded plugin image and binds to the callback from the first host initialization. Additional instances are accepted only when they provide that same callback. ABI V2 does not support separate logger sinks per host instance.
 
 ## Current contract versions
@@ -49,17 +50,19 @@ The repository contains several independent version identifiers. They serve diff
 
 | Identifier | Current value | Meaning |
 | --- | ---: | --- |
-| Workspace/package version | `1.0.7` | Cargo package version declared by the standalone Plugin-SDK workspace. |
-| `PLUGIN_CONTRACT_VERSION` | `12` | Current logical plugin manifest/API contract. The host accepts versions `8` through `12`; `authenticated_only` requires contract version `10`, process/template-scoped authorization requires `11`, and endpoint error display handling requires `12`. |
+| Workspace/package version | `1.0.8` | Cargo package version declared by the standalone Plugin-SDK workspace. |
+| `PLUGIN_CONTRACT_VERSION` | `12` | Current logical plugin manifest/API contract. `PluginCatalog` validates manifest versions `8` through `12`; `authenticated_only` requires contract version `10`, process/template-scoped authorization requires `11`, and endpoint error display handling is introduced in `12`. |
 | `PLUGIN_ABI_VERSION_V2` | `2` | Version of the binary plugin ABI. |
 
 The source code is the authority for these values. When changing the ABI layout, function signatures, buffer ownership rules, or cancellation semantics, assess compatibility with both the host and all affected plugins. Changes to serialized plugin contracts should likewise be validated against the host and plugin versions that will exchange them.
 
 Plugin manifests may include an optional `description` (up to 500 characters) for a concise, plain-text explanation of the plugin's functional responsibility. The field is omitted from serialized JSON when unset. Contract-v8 manifests must not contain this field; plugins that provide it must use contract version 9 or later.
 
-Each `PluginEndpointDescriptor` also declares an authorization policy. `permission_checked` (the default) checks the resource and HTTP scope through UMA without an additional process claim. `authenticated_only` still requires a valid backend session, but skips the additional UMA check (contract v10). `process_scoped` adds a claim derived from the `pid` query parameter, while `template_scoped` distinguishes template IDs from process-value IDs and resolves the owning process when needed (contract v11). Legacy endpoints without the field default to `permission_checked`.
+Each `PluginEndpointDescriptor` also declares an authorization policy. `permission_checked` (the default) describes the normal resource/scope-based UMA check without an additional process claim. `authenticated_only` means that a valid backend session is sufficient and the additional UMA check is skipped (contract v10). `process_scoped` marks the endpoint for a process claim derived from the `pid` query parameter, while `template_scoped` marks it for template/process-aware claim handling (contract v11). The SDK serializes and validates this metadata; its enforcement and any process/template resolution are responsibilities of the host runtime. Legacy endpoints without the field default to `permission_checked`.
 
-Plugin endpoint failures use `PluginEndpointError`. Contract v12 adds the optional `display_handling` object with `severity` (`info`, `warning`, or `error`) and `dismissal` (`auto` or `manual`). These values are presentation hints: the frontend chooses the visual treatment and, for automatic dismissal, the timeout duration. If the field is absent, the frontend applies its existing default policy. This is a serialized contract extension; the binary ABI V2 layout is unchanged. A handler can attach the hint without changing its existing error constructor:
+For successful mutation endpoints that have no response representation, use `PluginEndpointResponse::no_content()`. It creates an HTTP `204` response with an empty body and no `Content-Type` header; it is intended to replace successful `200` responses containing a JSON `null` sentinel.
+
+Plugin endpoint failures are returned as `Result::Err(PluginEndpointError)`, so the dynamic API layer can preserve the error's HTTP status and serialize the common error envelope. Contract v12 introduces the optional `display_handling` object with `severity` (`info`, `warning`, or `error`) and `behavior` (`transient`, `dismissable`, or `permanent`). These are presentation hints. The frontend owns the popup implementation, visual treatment, interaction behavior, and any timeout duration. If the field is absent, the frontend applies its default error presentation policy. Existing error payloads without this field remain deserializable, and the SDK omits the field when it is unset. This is a serialized contract extension; the binary ABI V2 layout is unchanged. A handler can attach the hint without changing its existing error constructor:
 
 ```rust
 PluginEndpointError::bad_request(
@@ -69,7 +72,7 @@ PluginEndpointError::bad_request(
 )
 .with_display_handling(PluginEndpointDisplayHandling {
     severity: PluginEndpointDisplaySeverity::Warning,
-    dismissal: PluginEndpointDismissal::Auto,
+    behavior: PluginEndpointDisplayBehavior::Transient,
 })
 ```
 
