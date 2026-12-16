@@ -49,7 +49,7 @@ use std::{
     future::Future,
     collections::{ BTreeMap, BTreeSet },
     fmt,
-    path::PathBuf,
+    path::{ Path, PathBuf },
     sync::OnceLock,
 };
 use uuid::Uuid;
@@ -173,6 +173,31 @@ impl PluginHostServices {
             database,
             plugin_directory,
         })
+    }
+
+    /// Returns the reserved configuration directory for a plugin.
+    ///
+    /// The host supplies the shared plugin deployment root (the directory containing the
+    /// domain-plugin libraries). Plugin-owned configuration is deployed below
+    /// `<plugin-root>/_configuration/<plugin-name>/`.
+    ///
+    /// `plugin_name` must be a single normal path component. Invalid names are rejected so a
+    /// plugin cannot use this helper to escape the reserved configuration root.
+    pub fn plugin_configuration_directory(&self, plugin_name: &str) -> Option<PathBuf> {
+        use std::path::Component;
+
+        let mut components = Path::new(plugin_name).components();
+        let is_single_normal_component = matches!(components.next(), Some(Component::Normal(_)))
+            && components.next().is_none()
+            && !plugin_name.contains('/')
+            && !plugin_name.contains('\\');
+        if !is_single_normal_component {
+            return None;
+        }
+
+        self.plugin_directory
+            .as_ref()
+            .map(|directory| directory.join("_configuration").join(plugin_name))
     }
 
     pub fn plugin_directory(&self) -> Option<PathBuf> {
@@ -2397,6 +2422,13 @@ mod plugin_host_abi_tests {
         let services = PluginHostServices::from_abi(host).expect("host services must decode");
         assert_eq!(services.version, PLUGIN_ABI_VERSION_V2);
         assert_eq!(services.plugin_directory(), Some(PathBuf::from("/plugins/example-datasource")));
+        assert_eq!(
+            services.plugin_configuration_directory("plugin_name"),
+            Some(PathBuf::from("/plugins/example-datasource/_configuration/plugin_name"))
+        );
+        assert!(services.plugin_configuration_directory("../outside").is_none());
+        assert!(services.plugin_configuration_directory("nested/name").is_none());
+        assert!(services.plugin_configuration_directory("").is_none());
         assert!(services.database.is_none());
     }
 }
